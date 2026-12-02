@@ -98,7 +98,7 @@ $RegrasGenericas = @(
 #  que sobrevive a atualizações do script e pode ser copiado entre máquinas.
 #  Tudo é validado ANTES de olhar a pasta: um JSON errado nunca move nada.
 # ============================================================================
-$ChavesRaiz  = @('$schema', 'versao', 'regras')
+$ChavesRaiz  = @('$schema', 'versao', 'regras', 'ignorar')
 $ChavesRegra = @('padrao', 'extensoes', 'destino', 'descricao')
 
 function Tem-Chave($obj, [string]$nome) { @($obj.PSObject.Properties.Name) -contains $nome }
@@ -175,16 +175,33 @@ function Ler-RegrasJson([string]$caminho) {
         [void]$saida.Add([pscustomobject]@{ Re = $re; Dest = $dest; Descricao = $desc })
     }
 
+    # "ignorar": nomes que nunca saem da raiz (ex.: um arquivo que outro programa espera ali).
+    $ign = New-Object System.Collections.ArrayList
+    if (Tem-Chave $j 'ignorar') {
+        $n = 0
+        foreach ($p in @($j.ignorar)) {
+            $n++
+            if ($p -isnot [string] -or [string]::IsNullOrWhiteSpace($p)) { [void]$erros.Add("ignorar #${n}: precisa ser um texto com uma expressão regular"); continue }
+            try { [void][regex]::new($p); [void]$ign.Add($p) }
+            catch {
+                $ex = $_.Exception; if ($ex.InnerException) { $ex = $ex.InnerException }
+                [void]$erros.Add("ignorar #${n}: expressão regular inválida: $($ex.Message)")
+            }
+        }
+    }
+
     if ($erros.Count -gt 0) {
         # Lista na tela, uma linha por erro (a mensagem da exceção pode ser exibida numa linha só).
         Write-Host "Arquivo de regras inválido: $caminho" -ForegroundColor Red
         foreach ($e in $erros) { Write-Host "  - $e" -ForegroundColor Red }
         throw ("Arquivo de regras inválido ('$caminho'), $($erros.Count) erro(s). Nada foi movido. Corrija:`n  - " + ($erros -join "`n  - "))
     }
+    $script:IgnorarJson = $ign.ToArray()
     return $saida.ToArray()
 }
 
 $RegrasJson = @()
+$IgnorarJson = @()
 $OrigemRegras = $null
 if ($ArquivoRegras) {
     if (-not (Test-Path -LiteralPath $ArquivoRegras -PathType Leaf)) { throw "Arquivo de regras não encontrado: $ArquivoRegras" }
@@ -411,12 +428,23 @@ $euMesmo = $MyInvocation.MyCommand.Path
 $itens = Get-ChildItem -LiteralPath $Pasta -Force | Where-Object {
     $_.Name -ne 'desktop.ini' -and $_.Name -ne '.DS_Store' -and $_.FullName -ne $euMesmo -and $_.FullName -ne $OrigemRegras -and $Raizes -notcontains $_.Name
 }
+# Itens que casam com "ignorar" do JSON ficam onde estão (comparação sem acento, como nas regras).
+$nIgnorados = 0
+if ($IgnorarJson.Count -gt 0) {
+    $itens = @($itens | Where-Object {
+        $n = Sem-Acento $_.Name
+        $casou = $false
+        foreach ($re in $IgnorarJson) { if ($n -match $re) { $casou = $true; break } }
+        if ($casou) { $script:nIgnorados++ }
+        -not $casou
+    })
+}
 $arquivos = @($itens | Where-Object { -not $_.PSIsContainer })
 $pastas   = @($itens | Where-Object { $_.PSIsContainer })
 
 Write-Host ""
 Write-Host "Pasta: $Pasta"
-if ($OrigemRegras) { Write-Host ("Regras em JSON: {0} (de {1})" -f $RegrasJson.Count, $OrigemRegras) }
+if ($OrigemRegras) { Write-Host ("Regras em JSON: {0} (de {1}); ignorados por regra: {2}" -f $RegrasJson.Count, $OrigemRegras, $nIgnorados) }
 Write-Host ("Itens soltos na raiz: {0} arquivos, {1} pastas" -f $arquivos.Count, $pastas.Count)
 
 $plano = New-Object System.Collections.ArrayList
