@@ -29,10 +29,16 @@
 .PARAMETER SemVersoes
     Não separa versões antigas (mantém v1, v2, v3... lado a lado).
 
+.PARAMETER ArquivoRegras
+    Arquivo JSON com regras pessoais. Padrão: "_Organização\regras.json" dentro da
+    pasta organizada, se existir. As regras do JSON vêm antes de todas as outras.
+    Um arquivo inválido interrompe o script antes de mover qualquer coisa.
+
 .EXAMPLE
     .\Organizar-Downloads.ps1                 # simulação
     .\Organizar-Downloads.ps1 -Simular -AbrirRelatorio   # simula e abre o relatório
     .\Organizar-Downloads.ps1 -Executar       # organiza de verdade
+    .\Organizar-Downloads.ps1 -ArquivoRegras .\minhas-regras.json   # usa regras em JSON
 
 .LINK
     https://github.com/Euller-Pinheiro/organizador-downloads
@@ -43,7 +49,8 @@ param(
     [switch]$Simular,
     [switch]$Executar,
     [switch]$SemVersoes,
-    [switch]$AbrirRelatorio
+    [switch]$AbrirRelatorio,
+    [string]$ArquivoRegras
 )
 
 $ErrorActionPreference = 'Stop'
@@ -85,7 +92,111 @@ $RegrasGenericas = @(
     (Nova-Regra '\.(py|js|ts|php|ps1|psm1|sh|bat|cmd|sql|html?|css|json|ya?ml|xml|java|c|cpp|cs|go|rb|ipynb)$' 'Código')
 )
 
-$Regras = @($RegrasPessoais) + @($RegrasGenericas)
+# ============================================================================
+#  REGRAS EM JSON
+#  Para quem não quer editar o script: as regras ficam num arquivo à parte,
+#  que sobrevive a atualizações do script e pode ser copiado entre máquinas.
+#  Tudo é validado ANTES de olhar a pasta: um JSON errado nunca move nada.
+# ============================================================================
+$ChavesRaiz  = @('$schema', 'versao', 'regras')
+$ChavesRegra = @('padrao', 'extensoes', 'destino', 'descricao')
+
+function Tem-Chave($obj, [string]$nome) { @($obj.PSObject.Properties.Name) -contains $nome }
+
+# Devolve o destino normalizado ("Financeiro\Notas") ou lança com o motivo.
+function Validar-Destino([string]$dest) {
+    if ([string]::IsNullOrWhiteSpace($dest)) { throw '"destino" está vazio' }
+    if ($dest -match '^[A-Za-z]:' -or $dest -match '^[\\/]') {
+        throw "destino ""$dest"" precisa ser relativo à pasta organizada (sem C:\ nem / no início)"
+    }
+    $partes = @($dest -split '[\\/]' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' })
+    foreach ($p in $partes) {
+        if ($p -eq '.' -or $p -eq '..') { throw "destino ""$dest"" não pode usar . ou .. (sairia da pasta organizada)" }
+        if ($p -match '[<>:"|?*]' -or $p -match '[\x00-\x1f]') { throw "destino ""$dest"" tem caractere proibido em nome de pasta no Windows" }
+        if ($p -match '[. ]$') { throw "destino ""$dest"": no Windows, nome de pasta não pode terminar em ponto ou espaço" }
+    }
+    if ($partes[0] -eq '_Organização') { throw '"_Organização" é a pasta de logs do script e não pode ser destino' }
+    return ($partes -join '\')
+}
+
+function Ler-RegrasJson([string]$caminho) {
+    try { $texto = Get-Content -LiteralPath $caminho -Raw -Encoding UTF8 }
+    catch { throw "Não consegui ler o arquivo de regras '$caminho': $($_.Exception.Message)" }
+    try { $j = $texto | ConvertFrom-Json }
+    catch { throw "O arquivo de regras '$caminho' não é um JSON válido: $($_.Exception.Message)" }
+    if ($null -eq $j -or $j -is [array] -or $j -isnot [pscustomobject]) {
+        throw "O arquivo de regras '$caminho' precisa ser um objeto JSON: { ""versao"": 1, ""regras"": [ ... ] }"
+    }
+
+    # Junta TODOS os erros antes de lançar: quem edita o arquivo corrige tudo de uma vez.
+    $erros = New-Object System.Collections.ArrayList
+    foreach ($k in $j.PSObject.Properties.Name) {
+        if ($ChavesRaiz -notcontains $k) { [void]$erros.Add("chave desconhecida na raiz: ""$k"" (aceitas: $($ChavesRaiz -join ', '))") }
+    }
+    if (-not (Tem-Chave $j 'versao') -or "$($j.versao)" -ne '1') { [void]$erros.Add('"versao" precisa ser 1') }
+    if (-not (Tem-Chave $j 'regras')) { [void]$erros.Add('falta a lista "regras"') }
+
+    $saida = New-Object System.Collections.ArrayList
+    $n = 0
+    foreach ($r in @($j.regras)) {
+        if ($null -eq $r) { continue }
+        $n++
+        $quem = "regra #$n"
+        if ($r -isnot [pscustomobject]) { [void]$erros.Add("${quem}: precisa ser um objeto { ""padrao"" ou ""extensoes"", ""destino"" }"); continue }
+        foreach ($k in $r.PSObject.Properties.Name) {
+            if ($ChavesRegra -notcontains $k) { [void]$erros.Add("${quem}: chave desconhecida ""$k"" (aceitas: $($ChavesRegra -join ', '))") }
+        }
+        $temPadrao = Tem-Chave $r 'padrao'
+        $temExt    = Tem-Chave $r 'extensoes'
+        if ($temPadrao -eq $temExt) { [void]$erros.Add("${quem}: use ""padrao"" OU ""extensoes"" (exatamente um dos dois)"); continue }
+
+        $re = $null
+        if ($temPadrao) {
+            $re = [string]$r.padrao
+            if ([string]::IsNullOrWhiteSpace($re)) { [void]$erros.Add("${quem}: ""padrao"" está vazio"); continue }
+            try { [void][regex]::new($re) }
+            catch {
+                $ex = $_.Exception; if ($ex.InnerException) { $ex = $ex.InnerException }   # chamada de método embrulha a exceção
+                [void]$erros.Add("${quem}: ""padrao"" não é uma expressão regular válida: $($ex.Message)"); continue
+            }
+        } else {
+            $exts = @($r.extensoes | ForEach-Object { "$_".Trim().TrimStart('.').ToLowerInvariant() } | Where-Object { $_ -ne '' })
+            if ($exts.Count -eq 0) { [void]$erros.Add("${quem}: ""extensoes"" precisa ter pelo menos uma extensão"); continue }
+            $ruins = @($exts | Where-Object { $_ -notmatch '^[a-z0-9_+-]+(\.[a-z0-9_+-]+)*$' })
+            if ($ruins.Count -gt 0) { [void]$erros.Add("${quem}: extensão inválida: $($ruins -join ', ')"); continue }
+            # Extensão é texto literal, não regex: "c++" vira "c\+\+".
+            $re = '\.(' + (($exts | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')$'
+        }
+        if (-not (Tem-Chave $r 'destino')) { [void]$erros.Add("${quem}: falta ""destino"""); continue }
+        try { $dest = Validar-Destino ([string]$r.destino) }
+        catch { [void]$erros.Add("${quem}: $($_.Exception.Message)"); continue }
+
+        $desc = if (Tem-Chave $r 'descricao') { [string]$r.descricao } else { '' }
+        [void]$saida.Add([pscustomobject]@{ Re = $re; Dest = $dest; Descricao = $desc })
+    }
+
+    if ($erros.Count -gt 0) {
+        # Lista na tela, uma linha por erro (a mensagem da exceção pode ser exibida numa linha só).
+        Write-Host "Arquivo de regras inválido: $caminho" -ForegroundColor Red
+        foreach ($e in $erros) { Write-Host "  - $e" -ForegroundColor Red }
+        throw ("Arquivo de regras inválido ('$caminho'), $($erros.Count) erro(s). Nada foi movido. Corrija:`n  - " + ($erros -join "`n  - "))
+    }
+    return $saida.ToArray()
+}
+
+$RegrasJson = @()
+$OrigemRegras = $null
+if ($ArquivoRegras) {
+    if (-not (Test-Path -LiteralPath $ArquivoRegras -PathType Leaf)) { throw "Arquivo de regras não encontrado: $ArquivoRegras" }
+    $OrigemRegras = (Resolve-Path -LiteralPath $ArquivoRegras).Path
+} else {
+    $padrao = Join-Path $PastaLog 'regras.json'
+    if (Test-Path -LiteralPath $padrao -PathType Leaf) { $OrigemRegras = $padrao }
+}
+if ($OrigemRegras) { $RegrasJson = @(Ler-RegrasJson $OrigemRegras) }
+
+# Ordem de prioridade: JSON -> $RegrasPessoais (no script) -> genéricas.
+$Regras = @($RegrasJson) + @($RegrasPessoais) + @($RegrasGenericas)
 
 $REV = '_Revisar (sem categoria)'
 $LIX = '_Revisar e apagar'
@@ -298,13 +409,14 @@ function Gravar-Html([string]$caminho, [string]$conteudo) {
 # ============================================================================
 $euMesmo = $MyInvocation.MyCommand.Path
 $itens = Get-ChildItem -LiteralPath $Pasta -Force | Where-Object {
-    $_.Name -ne 'desktop.ini' -and $_.Name -ne '.DS_Store' -and $_.FullName -ne $euMesmo -and $Raizes -notcontains $_.Name
+    $_.Name -ne 'desktop.ini' -and $_.Name -ne '.DS_Store' -and $_.FullName -ne $euMesmo -and $_.FullName -ne $OrigemRegras -and $Raizes -notcontains $_.Name
 }
 $arquivos = @($itens | Where-Object { -not $_.PSIsContainer })
 $pastas   = @($itens | Where-Object { $_.PSIsContainer })
 
 Write-Host ""
 Write-Host "Pasta: $Pasta"
+if ($OrigemRegras) { Write-Host ("Regras em JSON: {0} (de {1})" -f $RegrasJson.Count, $OrigemRegras) }
 Write-Host ("Itens soltos na raiz: {0} arquivos, {1} pastas" -f $arquivos.Count, $pastas.Count)
 
 $plano = New-Object System.Collections.ArrayList
