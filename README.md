@@ -65,6 +65,7 @@ Downloads/                         Downloads/
 | `-Executar` | Move de verdade. Sem ele, só simula. |
 | `-AbrirRelatorio` | Abre o relatório HTML no navegador ao terminar. |
 | `-SemVersoes` | Não separa versões antigas. |
+| `-ArquivoRegras <arquivo.json>` | Usa suas regras em JSON (veja [Personalizando](#personalizando)). Sem ele, o script procura `_Organização/regras.json` dentro da pasta. |
 
 ## Relatório HTML
 
@@ -86,7 +87,62 @@ Toda simulação grava `_Organização/plano-simulacao-<data>.html`, e toda exec
 
 ## Personalizando
 
-No início do script existe um bloco `$RegrasPessoais`. As regras que você colocar ali têm prioridade sobre as genéricas:
+### Regras em JSON (recomendado)
+
+As suas regras ficam num arquivo separado do script. Assim você atualiza o script sem perder nada e leva as mesmas regras para outra máquina. Copie [`exemplos/regras.json`](exemplos/regras.json) para `Downloads/_Organização/regras.json` e ajuste. O script encontra o arquivo sozinho. Se preferir guardar em outro lugar, use `-ArquivoRegras`.
+
+```json
+{
+  "$schema": "https://raw.githubusercontent.com/Euller-Pinheiro/organizador-downloads/main/regras.schema.json",
+  "versao": 1,
+  "regras": [
+    { "padrao": "nota.?fiscal|^nf-?e?[-_ ]|^danfe", "destino": "Financeiro/Notas fiscais", "descricao": "Notas fiscais e DANFEs" },
+    { "padrao": "boleto|fatura",                    "destino": "Financeiro/Boletos" },
+    { "extensoes": ["dwg", "dxf", "skp"],           "destino": "Projetos/CAD", "descricao": "Desenhos técnicos" }
+  ],
+  "ignorar": ["^importante", "^em-andamento$"]
+}
+```
+
+| Chave | O que é |
+|---|---|
+| `versao` | Sempre `1`. Existe para que o formato possa evoluir sem quebrar arquivos antigos. |
+| `regras` | Lista avaliada **em ordem**: a primeira que casar define o destino. Coloque as mais específicas primeiro. |
+| `padrao` | Expressão regular aplicada ao nome do arquivo **sem acentos** e **sem diferenciar maiúsculas**. `nota.?fiscal` casa com `Nota Fiscal março.pdf` e com `notafiscal.pdf`. |
+| `extensoes` | Alternativa a `padrao` para o caso mais comum: `["dwg", ".dxf"]`. É texto literal, não regex, então `c++` funciona sem escape. Use `padrao` **ou** `extensoes`, nunca os dois. |
+| `destino` | Pasta relativa à pasta organizada. Pode usar `/` ou `\` para subpastas. |
+| `descricao` | Opcional. Aparece como **motivo** no CSV e no relatório HTML, por exemplo `regra do JSON #1: Notas fiscais`. |
+| `ignorar` | Opcional. Expressões regulares de nomes (arquivos **ou** pastas) que nunca saem da raiz. |
+
+**Ordem de prioridade:** regras do JSON → `$RegrasPessoais` dentro do script → regras genéricas por tipo.
+
+**Autocompletar no editor.** Com a chave `$schema`, o VS Code usa o [`regras.schema.json`](regras.schema.json) para sugerir as chaves, mostrar a explicação de cada uma e sublinhar erros enquanto você digita.
+
+**Teste antes de executar.** Rode a simulação: o relatório mostra, item por item, qual regra decidiu o destino. Se um arquivo caiu no lugar errado, o motivo diz qual regra casou.
+
+#### Decisões de projeto
+
+| Decisão | Por quê |
+|---|---|
+| **Validar tudo antes de olhar a pasta** | Um erro de digitação no JSON não pode virar 300 arquivos na pasta errada. Se o arquivo tiver qualquer problema, o script para antes de criar até a pasta de logs. |
+| **Listar todos os erros de uma vez** | Quem edita o arquivo corrige tudo numa rodada só, em vez de descobrir um erro por execução. |
+| **Recusar chaves desconhecidas** | Sem isso, `"destno": "Financeiro"` seria ignorado em silêncio e a regra mandaria os arquivos para lugar nenhum. Ser rígido aqui é o que torna o formato seguro. |
+| **Destino sempre relativo, sem `..`** | Um arquivo de regras compartilhado não pode mandar seus arquivos para `C:\Windows` nem para fora da pasta organizada (é o mesmo cuidado contra *path traversal* de um servidor web). |
+| **Nomes proibidos no Windows são erro em qualquer sistema** | `Docs?` funcionaria no Linux, mas quebraria quando o mesmo `regras.json` fosse usado no Windows. |
+| **JSON em vez de PowerShell** | Um `.ps1` de configuração executaria qualquer código que alguém colocasse ali. JSON é só dado: abrir um arquivo de regras recebido de outra pessoa não executa nada. |
+
+Exemplo do que aparece quando o arquivo tem problemas:
+
+```
+Arquivo de regras inválido: C:\Users\voce\Downloads\_Organização\regras.json
+  - regra #2: chave desconhecida "destno" (aceitas: padrao, extensoes, destino, descricao)
+  - regra #2: falta "destino"
+  - regra #4: destino "../fora" não pode usar . ou .. (sairia da pasta organizada)
+```
+
+### Regras dentro do script
+
+Também dá para escrever regras direto no bloco `$RegrasPessoais`, no início do script. Elas ficam abaixo das regras do JSON na prioridade:
 
 ```powershell
 $RegrasPessoais = @(
@@ -96,7 +152,7 @@ $RegrasPessoais = @(
 )
 ```
 
-Cada regra é uma expressão regular aplicada ao nome do arquivo, sem acentos e sem diferenciar maiúsculas de minúsculas. A primeira que casar define o destino.
+A desvantagem é que essas regras se perdem quando você baixa uma versão nova do script.
 
 ## Testes
 
@@ -107,10 +163,13 @@ Cada regra é uma expressão regular aplicada ao nome do arquivo, sem acentos e 
 3. rodar de novo não muda nada;
 4. o desfazer devolve **exatamente** o estado original.
 
+[`tests/Testar-Regras.ps1`](tests/Testar-Regras.ps1) cobre as regras em JSON: prioridade sobre as genéricas, nomes com acento e maiúsculas, extensões, `ignorar`, o motivo no relatório e 17 arquivos inválidos diferentes, conferindo que nenhum deles move um arquivo sequer. Um job à parte valida o `regras.schema.json` e o exemplo.
+
 O GitHub Actions roda esses testes a cada push, no **Windows PowerShell 5.1**, no **PowerShell 7 (Windows)** e no **PowerShell 7 (Linux)**.
 
 ```powershell
 pwsh ./tests/Testar.ps1
+pwsh ./tests/Testar-Regras.ps1
 ```
 
 ## Autor
@@ -138,6 +197,8 @@ A PowerShell script that tidies up your **Downloads** folder: it sorts files int
 .\Organizar-Downloads.ps1 -Executar                  # do it
 ```
 
-Folder and message names are in Portuguese. You can add your own rules in `$RegrasPessoais`.
+Folder and message names are in Portuguese.
+
+**Custom rules in JSON:** put your rules in `_Organização/regras.json` (or pass `-ArquivoRegras`). Each rule has a regex `padrao` *or* a list of `extensoes`, plus a relative `destino`; an optional `ignorar` list keeps matching files and folders in place. The file is fully validated before anything is touched (unknown keys, invalid regexes, absolute paths or `..` are rejected, and all errors are listed at once), and a JSON Schema ([`regras.schema.json`](regras.schema.json)) gives you autocompletion in VS Code. See [`exemplos/regras.json`](exemplos/regras.json).
 
 Licensed under [MIT](LICENSE).
