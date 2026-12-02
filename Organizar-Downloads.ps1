@@ -129,7 +129,7 @@ function Ler-RegrasJson([string]$caminho) {
     catch { throw "Não consegui ler o arquivo de regras '$caminho': $($_.Exception.Message)" }
     try { $j = $texto | ConvertFrom-Json }
     catch { throw "O arquivo de regras '$caminho' não é um JSON válido: $($_.Exception.Message)" }
-    if ($null -eq $j -or $j -is [array] -or $j -isnot [pscustomobject]) {
+    if ($null -eq $j -or $j -is [array] -or $j -isnot [System.Management.Automation.PSCustomObject]) {
         throw "O arquivo de regras '$caminho' precisa ser um objeto JSON: { ""versao"": 1, ""regras"": [ ... ] }"
     }
 
@@ -147,7 +147,7 @@ function Ler-RegrasJson([string]$caminho) {
         if ($null -eq $r) { continue }
         $n++
         $quem = "regra #$n"
-        if ($r -isnot [pscustomobject]) { [void]$erros.Add("${quem}: precisa ser um objeto { ""padrao"" ou ""extensoes"", ""destino"" }"); continue }
+        if ($r -isnot [System.Management.Automation.PSCustomObject]) { [void]$erros.Add("${quem}: precisa ser um objeto { ""padrao"" ou ""extensoes"", ""destino"" }"); continue }
         foreach ($k in $r.PSObject.Properties.Name) {
             if ($ChavesRegra -notcontains $k) { [void]$erros.Add("${quem}: chave desconhecida ""$k"" (aceitas: $($ChavesRegra -join ', '))") }
         }

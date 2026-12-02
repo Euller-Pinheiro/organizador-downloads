@@ -14,6 +14,9 @@ jobs:
       - name: Rodar testes
         shell: powershell
         run: .\tests\Testar.ps1
+      - name: Rodar testes das regras em JSON
+        shell: powershell
+        run: .\tests\Testar-Regras.ps1
 
   powershell-7:
     name: PowerShell 7 (${{ matrix.os }})
@@ -27,3 +30,26 @@ jobs:
       - name: Rodar testes
         shell: pwsh
         run: ./tests/Testar.ps1
+      - name: Rodar testes das regras em JSON
+        shell: pwsh
+        run: ./tests/Testar-Regras.ps1
+
+  schema:
+    name: JSON Schema das regras
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validar o schema e o exemplo
+        run: |
+          pip install --quiet jsonschema
+          python - <<'PY'
+          import json, jsonschema
+          schema = json.load(open('regras.schema.json', encoding='utf-8'))
+          jsonschema.Draft7Validator.check_schema(schema)
+          exemplo = json.load(open('exemplos/regras.json', encoding='utf-8'))
+          jsonschema.Draft7Validator(schema).validate(exemplo)
+          print('schema e exemplo válidos')
+          PY
