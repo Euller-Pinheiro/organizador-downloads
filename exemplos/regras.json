@@ -1,0 +1,39 @@
+{
+  "$schema": "../regras.schema.json",
+  "versao": 1,
+  "regras": [
+    {
+      "padrao": "nota.?fiscal|^nf-?e?[-_ ]|^danfe",
+      "destino": "Financeiro/Notas fiscais",
+      "descricao": "Notas fiscais e DANFEs"
+    },
+    {
+      "padrao": "boleto|fatura",
+      "destino": "Financeiro/Boletos",
+      "descricao": "Boletos e faturas"
+    },
+    {
+      "padrao": "extrato",
+      "destino": "Financeiro/Extratos",
+      "descricao": "Extratos bancários"
+    },
+    {
+      "padrao": "^proposta|orcamento",
+      "destino": "Comercial/Propostas",
+      "descricao": "Propostas e orçamentos"
+    },
+    {
+      "extensoes": ["dwg", "dxf", "skp"],
+      "destino": "Projetos/CAD",
+      "descricao": "Desenhos técnicos"
+    },
+    {
+      "extensoes": ["epub", "mobi"],
+      "destino": "Livros"
+    }
+  ],
+  "ignorar": [
+    "^importante",
+    "^em-andamento$"
+  ]
+}

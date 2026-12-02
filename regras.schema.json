@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://github.com/Euller-Pinheiro/organizador-downloads/regras.schema.json",
+  "title": "Regras do Organizar-Downloads",
+  "description": "Regras pessoais do Organizar-Downloads. Elas vêm antes das regras do script e das genéricas; a primeira que casar define o destino.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["versao", "regras"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "versao": { "const": 1, "description": "Versão do formato. Hoje só existe a 1." },
+    "regras": {
+      "type": "array",
+      "description": "Avaliadas em ordem. Coloque as mais específicas primeiro.",
+      "items": { "$ref": "#/definitions/regra" }
+    },
+    "ignorar": {
+      "type": "array",
+      "description": "Expressões regulares de nomes (arquivos ou pastas) que nunca saem da raiz.",
+      "items": { "type": "string", "minLength": 1 }
+    }
+  },
+  "definitions": {
+    "regra": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["destino"],
+      "oneOf": [
+        { "required": ["padrao"], "not": { "required": ["extensoes"] } },
+        { "required": ["extensoes"], "not": { "required": ["padrao"] } }
+      ],
+      "properties": {
+        "padrao": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Expressão regular .NET aplicada ao nome do arquivo sem acentos, sem diferenciar maiúsculas de minúsculas."
+        },
+        "extensoes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Lista de extensões, com ou sem ponto (\"dwg\" ou \".dwg\"). Texto literal, não regex.",
+          "items": { "type": "string", "pattern": "^\\.?[A-Za-z0-9_+-]+(\\.[A-Za-z0-9_+-]+)*$" }
+        },
+        "destino": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Pasta de destino relativa à pasta organizada. Use / ou \\ para subpastas.",
+          "not": { "pattern": "^([A-Za-z]:|[\\\\/])" }
+        },
+        "descricao": {
+          "type": "string",
+          "description": "Texto curto que aparece como motivo no CSV e no relatório HTML."
+        }
+      }
+    }
+  }
+}
