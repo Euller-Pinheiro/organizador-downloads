@@ -66,7 +66,10 @@ $Agora = Get-Date -Format 'yyyyMMdd-HHmmss'
 #  Cada regra: expressão regular (sobre o nome do arquivo, sem acentos e sem
 #  diferenciar maiúsculas) -> pasta de destino. A primeira que casar vence.
 # ============================================================================
-function Nova-Regra([string]$Re, [string]$Dest) { [pscustomobject]@{ Re = $Re; Dest = $Dest } }
+# Motivo: o texto que aparece no CSV e no relatório explicando a decisão.
+function Nova-Regra([string]$Re, [string]$Dest, [string]$Motivo = 'classificado por tipo/nome') {
+    [pscustomobject]@{ Re = $Re; Dest = $Dest; Motivo = $Motivo }
+}
 
 # --- SUAS REGRAS: coloque aqui as específicas, elas vêm antes das genéricas.
 $RegrasPessoais = @(
@@ -74,6 +77,8 @@ $RegrasPessoais = @(
     # Nova-Regra '^proposta'                  'Comercial\Propostas'
     # Nova-Regra 'nota.?fiscal|^nf[-_ ]'      'Financeiro\Notas fiscais'
 )
+
+foreach ($r in $RegrasPessoais) { $r.Motivo = "regra pessoal do script: $($r.Re)" }
 
 # --- Regras genéricas, por tipo de arquivo
 $RegrasGenericas = @(
@@ -171,8 +176,10 @@ function Ler-RegrasJson([string]$caminho) {
         try { $dest = Validar-Destino ([string]$r.destino) }
         catch { [void]$erros.Add("${quem}: $($_.Exception.Message)"); continue }
 
-        $desc = if (Tem-Chave $r 'descricao') { [string]$r.descricao } else { '' }
-        [void]$saida.Add([pscustomobject]@{ Re = $re; Dest = $dest; Descricao = $desc })
+        # No relatório, a descrição (se houver) explica melhor que a regex.
+        $desc = if ((Tem-Chave $r 'descricao') -and -not [string]::IsNullOrWhiteSpace($r.descricao)) { [string]$r.descricao }
+                elseif ($temPadrao) { $re } else { 'extensões ' + (($exts | ForEach-Object { ".$_" }) -join ', ') }
+        [void]$saida.Add((Nova-Regra $re $dest "regra do JSON #${n}: $desc"))
     }
 
     # "ignorar": nomes que nunca saem da raiz (ex.: um arquivo que outro programa espera ali).
@@ -234,9 +241,16 @@ function Sem-Acento([string]$t) {
     $sb.ToString()
 }
 
-function Destino-Por-Regra([string]$nome) {
+# Primeira regra que casa com o nome, ou $null (sem categoria).
+function Achar-Regra([string]$nome) {
     $n = Sem-Acento $nome
-    foreach ($r in $Regras) { if ($n -match $r.Re) { return $r.Dest } }
+    foreach ($r in $Regras) { if ($n -match $r.Re) { return $r } }
+    return $null
+}
+
+function Destino-Por-Regra([string]$nome) {
+    $r = Achar-Regra $nome
+    if ($r) { return $r.Dest }
     return $REV
 }
 
@@ -498,7 +512,10 @@ foreach ($g in ($arquivos | Where-Object { -not $tratado.ContainsKey($_.FullName
 
 # 3) Classificação + versões
 $restantes = @($arquivos | Where-Object { -not $tratado.ContainsKey($_.FullName) } | ForEach-Object {
-    [pscustomobject]@{ Arq = $_; Dest = (Destino-Por-Regra $_.Name); Ver = (Ler-Versao $_.Name) }
+    $regra = Achar-Regra $_.Name
+    $dest = if ($regra) { $regra.Dest } else { $REV }
+    $motivo = if ($regra) { $regra.Motivo } else { 'nenhuma regra reconheceu o nome' }
+    [pscustomobject]@{ Arq = $_; Dest = $dest; Motivo = $motivo; Ver = (Ler-Versao $_.Name) }
 })
 $nAnt = 0
 if (-not $SemVersoes) {
@@ -514,7 +531,7 @@ if (-not $SemVersoes) {
 foreach ($c in $restantes) {
     if (-not $tratado.ContainsKey($c.Arq.FullName)) {
         $tipo = if ($c.Dest -eq $REV) { 'SemCategoria' } else { 'Categoria' }
-        Planejar $c.Arq $c.Dest 'classificado por tipo/nome' $tipo
+        Planejar $c.Arq $c.Dest $c.Motivo $tipo
     }
 }
 
