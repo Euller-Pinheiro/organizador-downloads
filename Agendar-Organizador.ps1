@@ -32,21 +32,31 @@
     Nome da tarefa dentro da pasta "\Organizador de Downloads\" do Agendador.
     Padrão: Semanal. Use nomes diferentes para agendar mais de uma pasta.
 
+.PARAMETER Status
+    Mostra se a tarefa existe, o comando, a próxima e a última execução e o resultado.
+
+.PARAMETER Remover
+    Remove a tarefa. Se ela não existir, avisa e termina sem erro.
+
 .EXAMPLE
     .\Agendar-Organizador.ps1                          # toda sexta às 17:30, só simulando
     .\Agendar-Organizador.ps1 -Dia segunda -Hora 08:15 -Executar
     .\Agendar-Organizador.ps1 -WhatIf                  # mostra o que faria, sem agendar
+    .\Agendar-Organizador.ps1 -Status                  # quando roda e como foi a última vez
+    .\Agendar-Organizador.ps1 -Remover
 
 .LINK
     https://github.com/Euller-Pinheiro/organizador-downloads
 #>
-[CmdletBinding(SupportsShouldProcess = $true)]
+[CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = 'Agendar')]
 param(
-    [string]$Dia = 'sexta',
-    [string]$Hora = '17:30',
-    [switch]$Executar,
-    [string]$Pasta = (Join-Path $HOME 'Downloads'),
-    [switch]$SemVersoes,
+    [Parameter(ParameterSetName = 'Agendar')][string]$Dia = 'sexta',
+    [Parameter(ParameterSetName = 'Agendar')][string]$Hora = '17:30',
+    [Parameter(ParameterSetName = 'Agendar')][switch]$Executar,
+    [Parameter(ParameterSetName = 'Agendar')][string]$Pasta = (Join-Path $HOME 'Downloads'),
+    [Parameter(ParameterSetName = 'Agendar')][switch]$SemVersoes,
+    [Parameter(ParameterSetName = 'Status', Mandatory = $true)][switch]$Status,
+    [Parameter(ParameterSetName = 'Remover', Mandatory = $true)][switch]$Remover,
     [ValidatePattern('^[^\\/:*?"<>|]+$')]
     [string]$NomeTarefa = 'Semanal'
 )
@@ -134,6 +144,26 @@ function Testar-DentroDaPasta([string]$Caminho, [string]$Pasta) {
     $c.StartsWith($p, $comparacao)
 }
 
+# Traduz o "Último resultado" do Agendador. Ele mostra códigos como 0x41303,
+# que não dizem nada para quem não decorou a documentação.
+function Descrever-Resultado([int64]$Codigo) {
+    switch ($Codigo) {
+        0          { return 'sucesso' }
+        1          { return 'o organizador terminou com erro (abra o relatório mais recente em _Organização)' }
+        0x41301    { return 'rodando agora' }
+        0x41303    { return 'ainda não rodou' }
+        0x41306    { return 'interrompida (passou do tempo limite ou foi encerrada)' }
+        0x800710E0L { return 'recusada pelo Agendador (o usuário não estava logado?)' }
+        default    { return ('erro 0x{0:X8}' -f $Codigo) }
+    }
+}
+
+# O Agendador usa 30/11/1999 como "nunca" (data da primeira versão do serviço).
+function Formatar-Data($Data) {
+    if ($null -eq $Data -or ([datetime]$Data).Year -lt 2000) { return 'nunca' }
+    '{0:dd/MM/yyyy HH:mm}' -f ([datetime]$Data)
+}
+
 function Obter-PowerShell {
     if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
 }
@@ -163,7 +193,46 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 #  EXECUÇÃO
 # ============================================================================
 $ehWindows = ($PSVersionTable.PSEdition -ne 'Core') -or $IsWindows
+if (-not $ehWindows) {
+    throw 'O Agendador de Tarefas só existe no Windows.'
+}
 
+function Obter-Tarefa {
+    Get-ScheduledTask -TaskPath $CaminhoTarefa -TaskName $NomeTarefa -ErrorAction SilentlyContinue
+}
+
+# ---------------------------------------------------------------- -Status
+if ($PSCmdlet.ParameterSetName -eq 'Status') {
+    $tarefa = Obter-Tarefa
+    if (-not $tarefa) {
+        Write-Host "Nenhuma tarefa $CaminhoTarefa$NomeTarefa. Para agendar: .\Agendar-Organizador.ps1" -ForegroundColor Yellow
+        exit 1
+    }
+    $info = $tarefa | Get-ScheduledTaskInfo
+    $acao = $tarefa.Actions | Select-Object -First 1
+    Write-Host "Tarefa:    $CaminhoTarefa$NomeTarefa ($($tarefa.State))"
+    Write-Host "Descrição: $($tarefa.Description)"
+    Write-Host "Comando:   `"$($acao.Execute)`" $($acao.Arguments)"
+    Write-Host "Próxima execução: $(Formatar-Data $info.NextRunTime)"
+    Write-Host "Última execução:  $(Formatar-Data $info.LastRunTime)"
+    Write-Host "Último resultado: $(Descrever-Resultado $info.LastTaskResult)"
+    return
+}
+
+# ---------------------------------------------------------------- -Remover
+if ($PSCmdlet.ParameterSetName -eq 'Remover') {
+    if (-not (Obter-Tarefa)) {
+        Write-Host "Nada a remover: a tarefa $CaminhoTarefa$NomeTarefa não existe."
+        return
+    }
+    if ($PSCmdlet.ShouldProcess("$CaminhoTarefa$NomeTarefa", 'Remover a tarefa agendada')) {
+        Unregister-ScheduledTask -TaskPath $CaminhoTarefa -TaskName $NomeTarefa -Confirm:$false
+        Write-Host "Tarefa removida: $CaminhoTarefa$NomeTarefa" -ForegroundColor Green
+    }
+    return
+}
+
+# ---------------------------------------------------------------- agendar
 $diaSemana = ConverterPara-DiaDaSemana $Dia
 $horario = Ler-Hora $Hora
 
@@ -177,10 +246,6 @@ if (Testar-DentroDaPasta $PSScriptRoot $Pasta) {
     throw ("Os scripts estão dentro da pasta que será organizada ($PSScriptRoot). " +
         "A primeira execução os moveria e a tarefa pararia de funcionar. " +
         "Copie a pasta do organizador para outro lugar (ex.: Documentos\Scripts) e agende de lá.")
-}
-
-if (-not $ehWindows) {
-    throw 'O Agendador de Tarefas só existe no Windows.'
 }
 
 $argumentos = Montar-Argumentos -Script $organizador -Pasta $Pasta -Executar:$Executar -SemVersoes:$SemVersoes
@@ -198,14 +263,17 @@ if (-not $PSCmdlet.ShouldProcess("$CaminhoTarefa$NomeTarefa ($quando)", 'Agendar
 if ($Executar) {
     Write-Warning 'A tarefa vai MOVER arquivos sem perguntar. Rode antes uma simulação e confira o relatório.'
 }
+$jaExistia = [bool](Obter-Tarefa)
 Registrar-Tarefa -Nome $NomeTarefa -Executavel $executavel -Argumentos $argumentos -DiretorioTrabalho $PSScriptRoot `
     -Dia $diaSemana -Hora $horario -Descricao $descricao | Out-Null
 $info = Get-ScheduledTaskInfo -TaskPath $CaminhoTarefa -TaskName $NomeTarefa
 
 Write-Host ''
-Write-Host "Tarefa agendada: $CaminhoTarefa$NomeTarefa" -ForegroundColor Green
+if ($jaExistia) { Write-Host "Tarefa atualizada: $CaminhoTarefa$NomeTarefa" -ForegroundColor Green }
+else            { Write-Host "Tarefa agendada: $CaminhoTarefa$NomeTarefa" -ForegroundColor Green }
 Write-Host "  Quando:  $quando (se o computador estiver desligado, roda assim que ligar)"
 Write-Host "  Modo:    $modo"
 Write-Host "  Pasta:   $Pasta"
-Write-Host ('  Próxima: {0:dd/MM/yyyy HH:mm}' -f $info.NextRunTime)
+Write-Host "  Próxima: $(Formatar-Data $info.NextRunTime)"
 Write-Host '  Relatórios e logs ficam em _Organização, dentro da pasta organizada.'
+Write-Host '  Ver depois: .\Agendar-Organizador.ps1 -Status    Remover: .\Agendar-Organizador.ps1 -Remover'
