@@ -1,0 +1,31 @@
+name: Agendamento
+
+# Separado de testes.yml porque, no Windows, este teste registra uma tarefa de
+# verdade no Agendador de Tarefas do executor, roda essa tarefa e a remove.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows-powershell-51:
+    name: Windows PowerShell 5.1 (Agendador de verdade)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testar o agendamento
+        shell: powershell
+        run: .\tests\Testar-Agendamento.ps1
+
+  powershell-7:
+    name: PowerShell 7 (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Testar o agendamento
+        shell: pwsh
+        run: ./tests/Testar-Agendamento.ps1

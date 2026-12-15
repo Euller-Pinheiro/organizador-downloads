@@ -113,6 +113,63 @@ O GitHub Actions roda esses testes a cada push, no **Windows PowerShell 5.1**, n
 pwsh ./tests/Testar.ps1
 ```
 
+## Agendamento semanal
+
+Organizar a pasta uma vez é fácil. O difícil é lembrar de fazer isso toda semana. O [`Agendar-Organizador.ps1`](Agendar-Organizador.ps1) cria uma tarefa no **Agendador de Tarefas do Windows** que roda o organizador sozinho:
+
+```powershell
+.\Agendar-Organizador.ps1                                  # toda sexta às 17:30, só simulando
+.\Agendar-Organizador.ps1 -Dia segunda -Hora 08:15         # outro dia e hora
+.\Agendar-Organizador.ps1 -Executar                        # a tarefa passa a mover os arquivos
+.\Agendar-Organizador.ps1 -WhatIf                          # mostra o comando, sem agendar
+.\Agendar-Organizador.ps1 -Status                          # próxima execução e resultado da última
+.\Agendar-Organizador.ps1 -Remover
+```
+
+```
+Tarefa agendada: \Organizador de Downloads\Semanal
+  Quando:  toda sexta às 17:30 (se o computador estiver desligado, roda assim que ligar)
+  Modo:    SIMULAÇÃO (só gera o plano e o relatório; nada é movido)
+  Pasta:   C:\Users\voce\Downloads
+  Próxima: 18/12/2026 17:30
+```
+
+Comece simulando. Depois de uma ou duas semanas conferindo o relatório em `_Organização`, agende de novo com `-Executar`: o comando só **atualiza** a tarefa, não cria outra. Cada execução de verdade continua gravando o seu `Desfazer.ps1`.
+
+| Parâmetro | O que faz |
+|---|---|
+| `-Dia` | `domingo` a `sábado`, com ou sem acento, com ou sem "-feira". Padrão: `sexta`. |
+| `-Hora` | Formato 24 h, `HH:mm`. Padrão: `17:30`. |
+| `-Executar` | A tarefa move os arquivos. Sem ele, a tarefa roda com `-Simular`. |
+| `-Pasta`, `-SemVersoes` | Repassados ao organizador. |
+| `-NomeTarefa` | Para agendar mais de uma pasta (padrão: `Semanal`). |
+| `-Status`, `-Remover` | Consultam ou removem a tarefa. |
+| `-Cron` | Linux e macOS: mostra a linha pronta para o `crontab`. |
+
+**Linux e macOS.** Não existe Agendador de Tarefas, então o script não instala nada: ele gera a linha do cron e você cola com `crontab -e`.
+
+```bash
+pwsh ./Agendar-Organizador.ps1 -Cron -Dia domingo -Hora 20:00
+# 0 20 * * 0 '/opt/microsoft/powershell/7/pwsh' -NoProfile -NonInteractive -File '/home/voce/organizador/Organizar-Downloads.ps1' -Pasta '/home/voce/Downloads' -Simular
+```
+
+No macOS, o `cron` precisa de **Acesso Total ao Disco** (Ajustes do Sistema › Privacidade e Segurança) para enxergar a pasta Downloads.
+
+**Testes.** [`tests/Testar-Agendamento.ps1`](tests/Testar-Agendamento.ps1) confere as regras de dia, hora e aspas em qualquer sistema e a linha do cron no Linux e no macOS. No **Windows**, o CI cria uma tarefa de verdade no Agendador, roda essa tarefa, confere que ela gerou o relatório sem mover nada, atualiza e remove (`pwsh ./tests/Testar-Agendamento.ps1`).
+
+### Decisões do agendamento (e o que dá para aprender com elas)
+
+| Decisão | Por quê |
+|---|---|
+| **A tarefa diz `-Simular` por extenso** | Sem `-Executar`, o organizador já simula. Mas quem abre a tarefa no Agendador daqui a um ano não precisa saber disso: o modo fica escrito no comando. |
+| **Recusa agendar se os scripts estão dentro da pasta organizada** | O caminho mais comum é baixar o `.zip` do GitHub e extrair em Downloads. A primeira execução moveria a pasta do próprio organizador para `Pastas\` e a tarefa quebraria na semana seguinte, sem ninguém ver. O script pede para copiar para outro lugar (ex.: `Documentos\Scripts`). |
+| **`"C:\"` vira `"C:\\"` no comando** | Na linha de comando do Windows, a barra invertida só é especial antes de uma aspa. Em `"C:\"`, o `\"` vira uma aspa literal e o argumento não fecha. Dobrar as barras do fim resolve. O teste no Windows confere que o script recebe `C:\` intacto. |
+| **Usuário atual, `Interactive` e `Limited`** | A tarefa roda como você, só com você logado, **sem guardar senha** e **sem privilégio de administrador**. Organizar Downloads não precisa de mais que isso. |
+| **`StartWhenAvailable`, `IgnoreNew` e limite de 1 hora** | Notebook desligado na sexta às 17:30 roda quando ligar. Uma execução lenta nunca começa por cima da anterior, e nada fica preso rodando para sempre. |
+| **`-ExecutionPolicy Bypass` só nesse processo** | Scripts baixados da internet são bloqueados pela política padrão, e a tarefa falharia em silêncio. O `Bypass` vale só para a execução da tarefa e não muda a política do computador. Por isso guarde os scripts numa pasta onde só você escreve. |
+| **"Último resultado" traduzido** | O Agendador mostra `0x41303`. O `-Status` mostra "ainda não rodou". |
+| **No cron, caminho completo do `pwsh` e `%` escapado** | O cron roda com `PATH` mínimo, e no `crontab` um `%` no comando vira quebra de linha. Uma pasta chamada `100% pronto` quebraria a linha sem aviso. |
+
 ## Autor
 
 **Euller Pinheiro**, Diretor Técnico da [ESX Tecnologia](https://esxtecnologia.com). A ESX cuida de TI gerenciada, infraestrutura e desenvolvimento de sistemas em São Paulo.
@@ -131,6 +188,7 @@ A PowerShell script that tidies up your **Downloads** folder: it sorts files int
 - **Undo:** every run writes a CSV log and a `Desfazer.ps1` ("undo") script.
 - **Idempotent and safe with any filename:** accents (NFC/NFD), brackets, name collisions.
 - Tested in CI on Windows PowerShell 5.1, PowerShell 7 on Windows, and PowerShell 7 on Linux.
+- **Weekly schedule:** `Agendar-Organizador.ps1` registers a Windows Task Scheduler task that runs the organizer once a week (Friday 17:30 by default), as the current user, without elevation or a stored password. It dry-runs unless you pass `-Executar`; `-Status` and `-Remover` inspect or delete the task, and on Linux/macOS `-Cron` prints a ready-to-paste crontab line. CI registers, runs and removes a real scheduled task on Windows.
 
 ```powershell
 .\Organizar-Downloads.ps1                            # dry-run
