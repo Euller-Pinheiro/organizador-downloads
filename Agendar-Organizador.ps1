@@ -38,25 +38,31 @@
 .PARAMETER Remover
     Remove a tarefa. Se ela não existir, avisa e termina sem erro.
 
+.PARAMETER Cron
+    Linux e macOS: em vez de agendar, mostra a linha pronta para o crontab
+    (com o mesmo dia, hora, pasta e modo). Nada é alterado no sistema.
+
 .EXAMPLE
     .\Agendar-Organizador.ps1                          # toda sexta às 17:30, só simulando
     .\Agendar-Organizador.ps1 -Dia segunda -Hora 08:15 -Executar
     .\Agendar-Organizador.ps1 -WhatIf                  # mostra o que faria, sem agendar
     .\Agendar-Organizador.ps1 -Status                  # quando roda e como foi a última vez
     .\Agendar-Organizador.ps1 -Remover
+    pwsh ./Agendar-Organizador.ps1 -Cron -Dia domingo -Hora 20:00   # Linux/macOS
 
 .LINK
     https://github.com/Euller-Pinheiro/organizador-downloads
 #>
 [CmdletBinding(SupportsShouldProcess = $true, DefaultParameterSetName = 'Agendar')]
 param(
-    [Parameter(ParameterSetName = 'Agendar')][string]$Dia = 'sexta',
-    [Parameter(ParameterSetName = 'Agendar')][string]$Hora = '17:30',
-    [Parameter(ParameterSetName = 'Agendar')][switch]$Executar,
-    [Parameter(ParameterSetName = 'Agendar')][string]$Pasta = (Join-Path $HOME 'Downloads'),
-    [Parameter(ParameterSetName = 'Agendar')][switch]$SemVersoes,
+    [Parameter(ParameterSetName = 'Agendar')][Parameter(ParameterSetName = 'Cron')][string]$Dia = 'sexta',
+    [Parameter(ParameterSetName = 'Agendar')][Parameter(ParameterSetName = 'Cron')][string]$Hora = '17:30',
+    [Parameter(ParameterSetName = 'Agendar')][Parameter(ParameterSetName = 'Cron')][switch]$Executar,
+    [Parameter(ParameterSetName = 'Agendar')][Parameter(ParameterSetName = 'Cron')][string]$Pasta = (Join-Path $HOME 'Downloads'),
+    [Parameter(ParameterSetName = 'Agendar')][Parameter(ParameterSetName = 'Cron')][switch]$SemVersoes,
     [Parameter(ParameterSetName = 'Status', Mandatory = $true)][switch]$Status,
     [Parameter(ParameterSetName = 'Remover', Mandatory = $true)][switch]$Remover,
+    [Parameter(ParameterSetName = 'Cron', Mandatory = $true)][switch]$Cron,
     [ValidatePattern('^[^\\/:*?"<>|]+$')]
     [string]$NomeTarefa = 'Semanal'
 )
@@ -164,6 +170,33 @@ function Formatar-Data($Data) {
     '{0:dd/MM/yyyy HH:mm}' -f ([datetime]$Data)
 }
 
+# Aspas simples do sh: tudo é literal, inclusive $ e espaços. Uma aspa simples
+# dentro do valor vira '\'' (fecha, aspa escapada, abre de novo).
+function Citar-Sh([string]$Valor) {
+    "'" + ($Valor -replace "'", "'\''") + "'"
+}
+
+# Linha do crontab: "min hora * * dia comando". Dois detalhes que pegam muita gente:
+#  - o cron roda com PATH mínimo, por isso o caminho do pwsh vai completo;
+#  - no crontab, % no comando vira quebra de linha. Precisa ser escrito \%.
+function Montar-LinhaCron {
+    param(
+        [Parameter(Mandatory = $true)][DayOfWeek]$Dia,
+        [Parameter(Mandatory = $true)][TimeSpan]$Hora,
+        [Parameter(Mandatory = $true)][string]$Executavel,
+        [Parameter(Mandatory = $true)][string]$Script,
+        [Parameter(Mandatory = $true)][string]$Pasta,
+        [switch]$Executar,
+        [switch]$SemVersoes
+    )
+    $partes = @((Citar-Sh $Executavel), '-NoProfile', '-NonInteractive',
+        '-File', (Citar-Sh $Script), '-Pasta', (Citar-Sh $Pasta))
+    if ($Executar) { $partes += '-Executar' } else { $partes += '-Simular' }
+    if ($SemVersoes) { $partes += '-SemVersoes' }
+    $comando = ($partes -join ' ') -replace '%', '\%'
+    '{0} {1} * * {2} {3}' -f $Hora.Minutes, $Hora.Hours, [int]$Dia, $comando
+}
+
 function Obter-PowerShell {
     if ($PSVersionTable.PSEdition -eq 'Core') { Join-Path $PSHOME 'pwsh.exe' } else { Join-Path $PSHOME 'powershell.exe' }
 }
@@ -193,8 +226,11 @@ if ($MyInvocation.InvocationName -eq '.') { return }
 #  EXECUÇÃO
 # ============================================================================
 $ehWindows = ($PSVersionTable.PSEdition -ne 'Core') -or $IsWindows
-if (-not $ehWindows) {
-    throw 'O Agendador de Tarefas só existe no Windows.'
+if ($PSCmdlet.ParameterSetName -eq 'Cron') {
+    if ($ehWindows) { throw 'No Windows, rode sem -Cron: o script agenda no Agendador de Tarefas.' }
+}
+elseif (-not $ehWindows) {
+    throw 'O Agendador de Tarefas só existe no Windows. No Linux ou no macOS, use -Cron para gerar a linha do crontab.'
 }
 
 function Obter-Tarefa {
@@ -232,7 +268,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Remover') {
     return
 }
 
-# ---------------------------------------------------------------- agendar
+# ---------------------------------------------------------------- agendar (ou -Cron)
 $diaSemana = ConverterPara-DiaDaSemana $Dia
 $horario = Ler-Hora $Hora
 
@@ -246,6 +282,18 @@ if (Testar-DentroDaPasta $PSScriptRoot $Pasta) {
     throw ("Os scripts estão dentro da pasta que será organizada ($PSScriptRoot). " +
         "A primeira execução os moveria e a tarefa pararia de funcionar. " +
         "Copie a pasta do organizador para outro lugar (ex.: Documentos\Scripts) e agende de lá.")
+}
+
+# ---------------------------------------------------------------- -Cron
+if ($Cron) {
+    $linha = Montar-LinhaCron -Dia $diaSemana -Hora $horario -Executavel (Join-Path $PSHOME 'pwsh') `
+        -Script $organizador -Pasta $Pasta -Executar:$Executar -SemVersoes:$SemVersoes
+    Write-Host "# Organizar-Downloads: $(Descrever-Dia $diaSemana) às $('{0:hh\:mm}' -f $horario)"
+    Write-Output $linha
+    Write-Host ''
+    Write-Host 'Para instalar: rode "crontab -e", cole a linha acima no fim e salve.'
+    Write-Host 'O cron usa o fuso do sistema. Confira com: date'
+    return
 }
 
 $argumentos = Montar-Argumentos -Script $organizador -Pasta $Pasta -Executar:$Executar -SemVersoes:$SemVersoes
