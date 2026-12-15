@@ -188,3 +188,6 @@ finally {
 Write-Host ""
 if ($falhas -gt 0) { Write-Host "$falhas verificação(ões) falharam" -ForegroundColor Red; exit 1 }
 Write-Host "Todos os testes do agendamento passaram." -ForegroundColor Green
+# Saída explícita: o último -Status deixou $LASTEXITCODE = 1 de propósito, e o
+# executor do GitHub Actions (e quem chama via powershell -File) usaria esse valor.
+exit 0
